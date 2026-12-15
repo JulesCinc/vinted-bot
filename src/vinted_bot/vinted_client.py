@@ -28,7 +28,7 @@ VINTED_BASE_URL = "https://www.vinted.fr"
 # OBSERVED FACT: Vinted starts returning 403s after roughly 20 requests.
 # Source: pyVinted issue #25
 # (https://github.com/herissondev/vinted-api-wrapper/issues/25), cited in
-# docs/research/vinted-listing-data-access.md (branch research/vinted-data-access).
+# docs/research/vinted-listing-data-access.md (line 24).
 BLOCK_THRESHOLD_REQUESTS = 20
 
 # OBSERVED FACT (worst case): the same issue reports the ~20 requests happening
