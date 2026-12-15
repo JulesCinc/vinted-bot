@@ -6,7 +6,11 @@ field list in issue #12), so the test suite itself can't trigger anti-bot
 blocking.
 """
 
-from vinted_bot.vinted_client import Listing, VintedClient
+from vinted_bot.vinted_client import (
+    MIN_SECONDS_BETWEEN_REQUESTS,
+    Listing,
+    VintedClient,
+)
 
 # Shaped like a live api/v2/catalog/items response item (issue #12's confirmed
 # field capture). Deliberately omits catalog_id/category fields: the original
@@ -129,3 +133,95 @@ def test_search_handles_a_listing_with_no_photo():
     [listing] = client.search("RTX 3070")
 
     assert listing.photo_url is None
+
+
+# --- Request spacing (ADR 0003) ---------------------------------------------
+
+
+class FakeClock:
+    """A monotonic clock that only moves when told to: sleeping advances it."""
+
+    def __init__(self, start=1000.0):
+        self.now = start
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+class TimedFakeScraper(FakeScraper):
+    """FakeScraper that also records the fake-clock time of each request."""
+
+    def __init__(self, items, clock):
+        super().__init__(items)
+        self._clock = clock
+        self.request_times = []
+
+    def search(self, params=None):
+        self.request_times.append(self._clock())
+        return super().search(params)
+
+
+def _timed_client():
+    clock = FakeClock()
+    scraper = TimedFakeScraper([_vinted_item(CANNED_ITEM)], clock)
+    client = VintedClient(scraper=scraper, clock=clock, sleep=clock.sleep)
+    return client, scraper, clock
+
+
+def test_min_seconds_between_requests_is_24():
+    assert MIN_SECONDS_BETWEEN_REQUESTS == 24
+
+
+def test_successive_searches_are_spaced_by_at_least_the_minimum_delay():
+    client, scraper, _ = _timed_client()
+
+    client.search("RTX 3070")
+    client.search("RTX 3080")
+    client.search("RTX 3090")
+
+    t1, t2, t3 = scraper.request_times
+    assert t2 - t1 >= MIN_SECONDS_BETWEEN_REQUESTS
+    assert t3 - t2 >= MIN_SECONDS_BETWEEN_REQUESTS
+
+
+def test_first_search_does_not_wait():
+    client, scraper, clock = _timed_client()
+
+    client.search("RTX 3070")
+
+    assert clock.sleeps == []
+    assert scraper.request_times == [1000.0]
+
+
+def test_no_extra_wait_when_enough_time_has_already_passed():
+    client, scraper, clock = _timed_client()
+
+    client.search("RTX 3070")
+    clock.advance(MIN_SECONDS_BETWEEN_REQUESTS + 5)
+    client.search("RTX 3080")
+
+    assert clock.sleeps == []
+    assert scraper.request_times[1] - scraper.request_times[0] == (
+        MIN_SECONDS_BETWEEN_REQUESTS + 5
+    )
+
+
+def test_only_the_remaining_delay_is_waited_when_some_time_has_passed():
+    client, scraper, clock = _timed_client()
+
+    client.search("RTX 3070")
+    clock.advance(10)
+    client.search("RTX 3080")
+
+    assert clock.sleeps == [MIN_SECONDS_BETWEEN_REQUESTS - 10]
+    assert scraper.request_times[1] - scraper.request_times[0] == (
+        MIN_SECONDS_BETWEEN_REQUESTS
+    )
